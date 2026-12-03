@@ -10,7 +10,8 @@ Every feature is scale-invariant (returns, ratios, z-scores, cross-sectional
 ranks). No price or volume LEVELS: those encode symbol identity, which is
 the leak that pinned v6 at coin-flip.
 
-v9 adds two universe-aware feature families (opt-in via `feature_set="v9"`):
+The v9 candidate set adds two universe-aware families (opt-in via
+`feature_set="v9"`; measured, not shipped — docs/V9_EXPERIMENTS.md):
 
 * `mkt_*`  — day-level regime: the equal-weight universe return over several
   horizons, its realized vol, and cross-sectional dispersion. Identical for
@@ -54,7 +55,7 @@ def _roll(s: pd.Series, sym: pd.Series, w: int, how: str = "mean") -> pd.Series:
     return getattr(r, how)().reset_index(level=0, drop=True).sort_index()
 
 
-def build_features(df: pd.DataFrame, feature_set: str = "v9") -> pd.DataFrame:
+def build_features(df: pd.DataFrame, feature_set: str = "v8") -> pd.DataFrame:
     """Panel in (symbol, date, open, high, low, close, volume) -> features + fwd_ret.
 
     Rows are sorted by (symbol, date). Every feature at row t uses bars up to

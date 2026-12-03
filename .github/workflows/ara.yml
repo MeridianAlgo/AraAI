@@ -30,8 +30,8 @@ permissions:
 
 env:
   PYTHON_VERSION: '3.12'
-  MODEL_PATH: models/ara_v9_stocks.joblib
-  ONNX_PATH: models/ara_v9_stocks.onnx
+  MODEL_PATH: models/ara_v8_stocks.joblib
+  ONNX_PATH: models/ara_v8_stocks.onnx
   HOLDOUT_START: '2025-06-01'
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
@@ -62,7 +62,7 @@ jobs:
           python scripts/fetch_and_store_data.py \
             --db-file training.db \
             --asset-type stock \
-            --universe v9
+            --universe v8
 
       - name: Database stats
         run: |
@@ -81,17 +81,16 @@ jobs:
       # hub by accident, which is exactly how v7 shipped for months.
       # --min-symbols guards the other failure mode: a partial fetch silently
       # shrinks the universe, and a cross-sectional model measured on a
-      # different universe is measuring a different thing. (399 listed; a few
-      # may be delisted or rate-limited on a given day.)
+      # different universe is measuring a different thing.
       - name: Walk-forward backtest (gate)
         run: |
           python -m ara eval \
             --db-file training.db \
             --holdout-start "$HOLDOUT_START" \
             --folds 4 \
-            --json-out bench_results_v9_stocks.json \
+            --json-out bench_results_v8_stocks.json \
             --min-ic 0.0 \
-            --min-symbols 360
+            --min-symbols 90
 
       - name: Train on all data, export ONNX
         run: |
@@ -125,12 +124,12 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ara-v9-${{ github.run_number }}
+          name: ara-v8-${{ github.run_number }}
           path: |
-            models/ara_v9_stocks.joblib
-            models/ara_v9_stocks.json
-            models/ara_v9_stocks.onnx
-            bench_results_v9_stocks.json
+            models/ara_v8_stocks.joblib
+            models/ara_v8_stocks.json
+            models/ara_v8_stocks.onnx
+            bench_results_v8_stocks.json
           retention-days: 30
 
       - name: Push to Hugging Face
@@ -140,7 +139,7 @@ jobs:
         run: |
           python scripts/push_to_hf.py \
             --model-path "$MODEL_PATH" \
-            --model-type v9 \
+            --model-type v8 \
             --repo-id meridianal/ARA.AI
 
       - name: Summary
@@ -148,7 +147,7 @@ jobs:
         run: |
           python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
           import json, pathlib
-          p = pathlib.Path("bench_results_v9_stocks.json")
+          p = pathlib.Path("bench_results_v8_stocks.json")
           if not p.exists():
               print("## Ara.AI\n\nBacktest did not complete.")
               raise SystemExit

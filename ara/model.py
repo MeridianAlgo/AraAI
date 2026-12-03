@@ -1,19 +1,15 @@
-"""Ara.AI v9 — cross-sectional gradient-boosted stock model.
+"""Ara.AI v8 — cross-sectional gradient-boosted stock model.
 
-v9 keeps v8's design (residual target, boosted trees, walk-forward gate) and
-changes three measured things, each switchable so CI can A/B it against v8 on
-identical data (see .github/workflows/ara-experiments.yml):
+Three candidate upgrades are built in behind switches, each measurable against
+v8 on identical data by .github/workflows/ara-experiments.yml:
 
-* universe  v8 (99 names)  -> v9 (399 names)              `--universe`
-* features  v8 (~40)       -> v9 (+ market regime, beta,   `--features`
-                                  idiosyncratic returns)
-* target    winsorized residual -> per-day rank-gauss      `--target`
-            residual (fat-tail proof, matches the rank-IC metric)
+* `--universe v9`  399 names instead of 99
+* `--features v9`  + market regime, rolling beta, idiosyncratic returns
+* `--target rank`  per-day rank-gauss residual instead of the winsorized one
 
-It also exports to ONNX as plain tensor ops (ara/onnx_export.py), so the
-shipped model runs on a Snapdragon Hexagon NPU through ONNX Runtime QNN.
-
-The v8 notes below still describe the core design.
+None of them beat v8 like for like in the 2026-12 run (docs/V9_EXPERIMENTS.md),
+so the defaults stay v8. The shipped model also exports to ONNX as plain tensor
+ops (ara/onnx_export.py) and runs on a Snapdragon Hexagon NPU (ara/npu.py).
 
 What changed from v7 and why
 ----------------------------
@@ -55,13 +51,15 @@ import pandas as pd
 from . import universe as U
 from .features import build_features, feature_cols
 
-MODEL_VERSION = "9.0.0"
-ARCHITECTURE_NAME = "AraAI-v9-CrossSectional"
+MODEL_VERSION = "8.1.0"
+ARCHITECTURE_NAME = "AraAI-v8-CrossSectional"
 
 TARGETS = ("resid", "rank")
-DEFAULT_TARGET = "rank"
-DEFAULT_FEATURES = "v9"
-DEFAULT_UNIVERSE = "v9"
+# Defaults are the v8 recipe: the v9 candidates did not beat it like for
+# like (docs/V9_EXPERIMENTS.md). Change a default only on a measured win.
+DEFAULT_TARGET = "resid"
+DEFAULT_FEATURES = "v8"
+DEFAULT_UNIVERSE = "v8"
 
 # A day needs enough names for a cross-sectional rank to mean anything.
 MIN_UNIVERSE = 10

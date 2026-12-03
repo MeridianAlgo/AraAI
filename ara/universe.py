@@ -13,7 +13,8 @@ Survivorship: both lists are names that were listed when they were written, so
 a backtest over them carries survivorship bias. The cross-sectional residual
 target blunts it (the bias is mostly in the *level* of returns, which demeaning
 removes), but it does not remove it. Names acquired or taken private during
-2024-26 were left out because they fetch empty.
+2024-26 were left out because they fetch empty; BK, MMC and CTRA were
+dropped after returning no data in the 2026-12 CI fetch.
 """
 
 from __future__ import annotations
@@ -59,8 +60,8 @@ _V9_ADDITIONS = (
     "TECH", "CRL", "WST", "PODD",
     # Financials
     "BLK", "SCHW", "SPGI", "MCO", "ICE", "CME", "CB", "PGR", "ALL", "TRV",
-    "AIG", "MET", "PRU", "AFL", "MMC", "AON", "AJG", "PNC", "TFC", "COF",
-    "BK", "STT", "NTRS", "FITB", "KEY", "RF", "HBAN", "MTB", "SYF", "AMP",
+    "AIG", "MET", "PRU", "AFL", "AON", "AJG", "PNC", "TFC", "COF",
+    "STT", "NTRS", "FITB", "KEY", "RF", "HBAN", "MTB", "SYF", "AMP",
     "TROW", "BEN", "IVZ", "RJF", "CINF", "L", "HIG", "PFG", "NDAQ", "MSCI",
     "BRO", "WRB", "GL", "AIZ",
     # Industrials
@@ -70,7 +71,7 @@ _V9_ADDITIONS = (
     "EXPD", "SWK", "SNA", "XYL", "AME", "ROL", "CTAS", "PWR", "J", "MAS",
     "NDSN", "IEX", "WAB", "LDOS", "EFX", "VRSK", "CPRT",
     # Energy
-    "XOM", "DVN", "FANG", "HAL", "BKR", "APA", "CTRA", "OKE", "TRGP", "EQT",
+    "XOM", "DVN", "FANG", "HAL", "BKR", "APA", "OKE", "TRGP", "EQT",
     # Materials
     "LIN", "APD", "SHW", "ECL", "DD", "NEM", "FCX", "NUE", "STLD", "VMC",
     "MLM", "PPG", "IFF", "ALB", "CF", "MOS", "BALL", "PKG", "IP", "AVY",

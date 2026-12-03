@@ -227,7 +227,7 @@ def main(argv=None):
     t = sub.add_parser(
         "train", parents=[common], help="fit on all data (optionally before --train-end) and save"
     )
-    t.add_argument("--output", default="models/ara_v9_stocks.joblib")
+    t.add_argument("--output", default="models/ara_v8_stocks.joblib")
     t.add_argument("--train-end", help="train only on data strictly before this date")
     t.add_argument("--onnx-out", help="also export an NPU-ready ONNX model here")
     t.add_argument("--batch", type=int, default=512, help="ONNX fixed batch size")
@@ -249,13 +249,13 @@ def main(argv=None):
     e.set_defaults(fn=cmd_eval)
 
     x = sub.add_parser("export", parents=[common], help="convert a .joblib model to NPU-ready ONNX")
-    x.add_argument("--model-path", default="models/ara_v9_stocks.joblib")
-    x.add_argument("--output", default="models/ara_v9_stocks.onnx")
+    x.add_argument("--model-path", default="models/ara_v8_stocks.joblib")
+    x.add_argument("--output", default="models/ara_v8_stocks.onnx")
     x.add_argument("--batch", type=int, default=512)
     x.set_defaults(fn=cmd_export)
 
     p = sub.add_parser("predict", parents=[common], help="rank the latest day in the DB")
-    p.add_argument("--model-path", default="models/ara_v9_stocks.onnx")
+    p.add_argument("--model-path", default="models/ara_v8_stocks.onnx")
     p.add_argument(
         "--device",
         default="auto",
