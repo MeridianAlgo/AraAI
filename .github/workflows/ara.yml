@@ -1,8 +1,9 @@
-name: Ara.AI v8
+name: Ara.AI
 
 # Daily bars change once a day, so this runs once a day — 22:30 UTC, after the
-# US close. The whole pipeline (fetch, 4-fold walk-forward, final fit, push)
-# finishes in a few minutes on a 2-core runner with no torch installed.
+# US close. Fetch, 4-fold walk-forward gate, final fit, ONNX export for NPUs,
+# publish. All training happens here, on GitHub's runners: the laptop side
+# only downloads the published model and scores the latest day.
 on:
   schedule:
     - cron: '30 22 * * 1-5'
@@ -16,10 +17,12 @@ on:
     paths:
       - 'ara/**'
       - 'tests/**'
-      - '.github/workflows/ara-v8.yml'
+      - 'scripts/**'
+      - 'requirements.txt'
+      - '.github/workflows/ara.yml'
 
 concurrency:
-  group: ara-v8
+  group: ara-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
   cancel-in-progress: false
 
 permissions:
@@ -27,7 +30,8 @@ permissions:
 
 env:
   PYTHON_VERSION: '3.12'
-  MODEL_PATH: models/ara_v8_stocks.joblib
+  MODEL_PATH: models/ara_v9_stocks.joblib
+  ONNX_PATH: models/ara_v9_stocks.onnx
   HOLDOUT_START: '2025-06-01'
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
@@ -35,7 +39,7 @@ jobs:
   pipeline:
     name: Evaluate, train, publish
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
 
     steps:
       - uses: actions/checkout@v6
@@ -45,8 +49,8 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
 
-      # No torch, no accelerate, no CUDA wheels: ~15s of installing instead of
-      # the several minutes the v7 pipeline spent pulling a 200MB runtime.
+      # No torch, no accelerate, no CUDA wheels. onnx/onnxruntime are for the
+      # NPU export and its parity check, a few MB each.
       - name: Install dependencies
         run: pip install -r requirements.txt
 
@@ -57,7 +61,8 @@ jobs:
         run: |
           python scripts/fetch_and_store_data.py \
             --db-file training.db \
-            --asset-type stock
+            --asset-type stock \
+            --universe v9
 
       - name: Database stats
         run: |
@@ -76,33 +81,56 @@ jobs:
       # hub by accident, which is exactly how v7 shipped for months.
       # --min-symbols guards the other failure mode: a partial fetch silently
       # shrinks the universe, and a cross-sectional model measured on a
-      # different universe is measuring a different thing.
+      # different universe is measuring a different thing. (399 listed; a few
+      # may be delisted or rate-limited on a given day.)
       - name: Walk-forward backtest (gate)
         run: |
           python -m ara eval \
             --db-file training.db \
             --holdout-start "$HOLDOUT_START" \
             --folds 4 \
-            --json-out bench_results_v8_stocks.json \
+            --json-out bench_results_v9_stocks.json \
             --min-ic 0.0 \
-            --min-symbols 90
+            --min-symbols 360
 
-      - name: Train on all data
+      - name: Train on all data, export ONNX
         run: |
           python -m ara train \
             --db-file training.db \
-            --output "$MODEL_PATH"
+            --output "$MODEL_PATH" \
+            --onnx-out "$ONNX_PATH"
+
+      # The ONNX file is what NPU users run, so it must agree with the joblib
+      # model on the real cross-section before it is published.
+      - name: ONNX parity check
+        run: |
+          python - <<'PY'
+          import os
+          import numpy as np
+          import ara
+          from ara.npu import OnnxModel
+          res = ara.load(os.environ["MODEL_PATH"])
+          onx = OnnxModel(os.environ["ONNX_PATH"], device="cpu")
+          df = ara.load_panel("training.db", "stock", universe=res.meta["universe"])
+          f = ara.make_inference_frame(df, res.meta["feature_set"])
+          f = f[f["date"] >= f["date"].max() - np.timedelta64(45, "D")]
+          a, b = ara.predict(res, f), onx.predict(f)
+          err = float(np.abs(a - b).max())
+          print(f"{len(f)} rows, max |sklearn - onnx| = {err:.2e} (prediction sd {a.std():.2e})")
+          assert err < 1e-4 * max(float(a.std()), 1e-6), "ONNX export disagrees with sklearn"
+          PY
 
       - name: Today's ranking
-        run: python -m ara predict --db-file training.db --model-path "$MODEL_PATH"
+        run: python -m ara predict --db-file training.db --model-path "$ONNX_PATH" --device cpu
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ara-v8-${{ github.run_number }}
+          name: ara-v9-${{ github.run_number }}
           path: |
-            models/ara_v8_stocks.joblib
-            models/ara_v8_stocks.json
-            bench_results_v8_stocks.json
+            models/ara_v9_stocks.joblib
+            models/ara_v9_stocks.json
+            models/ara_v9_stocks.onnx
+            bench_results_v9_stocks.json
           retention-days: 30
 
       - name: Push to Hugging Face
@@ -112,7 +140,7 @@ jobs:
         run: |
           python scripts/push_to_hf.py \
             --model-path "$MODEL_PATH" \
-            --model-type v8 \
+            --model-type v9 \
             --repo-id meridianal/ARA.AI
 
       - name: Summary
@@ -120,15 +148,16 @@ jobs:
         run: |
           python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
           import json, pathlib
-          p = pathlib.Path("bench_results_v8_stocks.json")
+          p = pathlib.Path("bench_results_v9_stocks.json")
           if not p.exists():
-              print("## Ara.AI v8\n\nBacktest did not complete.")
+              print("## Ara.AI\n\nBacktest did not complete.")
               raise SystemExit
           r = json.loads(p.read_text())
           m = r["pooled"]
-          print(f"## Ara.AI v8 — {r['architecture']} {r['model_version']}\n")
+          print(f"## Ara.AI — {r['architecture']} {r['model_version']}\n")
           print("| metric | value |\n|---|---|")
           print(f"| universe | {r['n_symbols']} symbols, median {r['median_universe_per_day']:.0f}/day |")
+          print(f"| config | target={r['target']}, features={r['feature_set']} ({r['n_features']}) |")
           print(f"| pooled test days | {m['n_days']} |")
           print(f"| mean daily rank IC | {m['mean_ic']:+.4f} (t {m['ic_t_stat']:+.2f}) |")
           print(f"| IC hit rate | {m['ic_hit_rate']*100:.1f}% |")

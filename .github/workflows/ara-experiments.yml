@@ -1,0 +1,138 @@
+name: Ara.AI experiments
+
+# A/B harness. Fetches the universe once, then runs the walk-forward backtest
+# for each variant in parallel on identical data, and tabulates the results.
+# Every model change is measured here, on GitHub's runners, before it can
+# become the default — nobody's laptop trains anything.
+#
+# Rows that differ in one switch isolate that switch. The "@v8 names" rows
+# train on the big universe but score only the original 99 names, so a gain
+# there cannot come from a denser cross-section making the IC less noisy.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'ara/**'
+      - 'scripts/fetch_and_store_data.py'
+      - '.github/workflows/ara-experiments.yml'
+
+concurrency:
+  group: ara-experiments-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  PYTHON_VERSION: '3.12'
+  HOLDOUT_START: '2025-06-01'
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  data:
+    name: Fetch universe
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Fetch daily bars (v9 universe, superset of v8)
+        run: python scripts/fetch_and_store_data.py --db-file training.db --asset-type stock --universe v9
+      - uses: actions/upload-artifact@v4
+        with:
+          name: training-db
+          path: training.db
+          retention-days: 3
+
+  ablate:
+    name: ${{ matrix.name }}
+    needs: data
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: A  v8 (control)
+            id: a_v8
+            args: --universe v8 --features v8 --target resid
+          - name: B  +universe
+            id: b_universe
+            args: --universe v9 --features v8 --target resid
+          - name: B  +universe @v8 names
+            id: b_universe_at_v8
+            args: --universe v9 --features v8 --target resid --eval-universe v8
+          - name: C  +universe +features
+            id: c_features
+            args: --universe v9 --features v9 --target resid
+          - name: D  +universe +rank target
+            id: d_target
+            args: --universe v9 --features v8 --target rank
+          - name: E  v9 (all three)
+            id: e_v9
+            args: --universe v9 --features v9 --target rank
+          - name: E  v9 @v8 names
+            id: e_v9_at_v8
+            args: --universe v9 --features v9 --target rank --eval-universe v8
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: training-db
+      - name: Walk-forward
+        run: |
+          python -m ara eval --db-file training.db --holdout-start "$HOLDOUT_START" \
+            --folds 4 ${{ matrix.args }} --json-out "results/${{ matrix.id }}.json"
+          python - <<'PY'
+          import json, os
+          p = "results/${{ matrix.id }}.json"
+          r = json.load(open(p)); r["label"] = "${{ matrix.name }}"; r["args"] = "${{ matrix.args }}"
+          json.dump(r, open(p, "w"), indent=2)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: result-${{ matrix.id }}
+          path: results/
+          retention-days: 30
+
+  summary:
+    name: Compare
+    needs: ablate
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: result-*
+          path: results
+          merge-multiple: true
+      - name: Table
+        run: |
+          python - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import glob, json
+          rows = [json.load(open(p)) for p in sorted(glob.glob("results/*.json"))]
+          print("## Ara.AI experiments: walk-forward, 4 folds, pooled\n")
+          print("| variant | symbols | scored/day | IC | t | hit | L/S bp/d | Sharpe | per-fold IC |")
+          print("|---|---|---|---|---|---|---|---|---|")
+          for r in sorted(rows, key=lambda r: r["label"]):
+              m = r["pooled"]
+              folds = " / ".join(f"{f['mean_ic']:+.4f}" for f in r["folds"])
+              scored = r["n_test_per_day"] if "n_test_per_day" in r else r["median_universe_per_day"]
+              print(
+                  f"| {r['label']} | {r['n_symbols']} | {scored:.0f} | {m['mean_ic']:+.4f} | "
+                  f"{m['ic_t_stat']:+.2f} | {m['ic_hit_rate']*100:.1f}% | "
+                  f"{m['ls_mean_daily']*1e4:+.1f} | {m['ls_sharpe_annual']:+.2f} | {folds} |"
+              )
+          print("\nIC = mean daily Spearman rank IC on the cross-sectional residual. "
+                "Rows with different scored names are not directly comparable; "
+                "compare '@v8 names' rows with A.")
+          PY

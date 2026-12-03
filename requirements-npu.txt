@@ -1,0 +1,13 @@
+# Ara.AI on a Snapdragon (Windows on ARM) NPU — inference only, no training.
+# Needs a NATIVE ARM64 Python (3.11+); x64 Python under emulation cannot load
+# the Qualcomm runtime. See docs/NPU.md.
+#
+#   uv python install cpython-3.12-windows-aarch64-none
+#   uv venv .venv-npu --python cpython-3.12-windows-aarch64-none
+#   uv pip install --python .venv-npu -r requirements-npu.txt
+
+onnxruntime-qnn>=2.0    # brings onnxruntime + the QNN (Hexagon HTP) plugin EP
+numpy>=1.24
+pandas>=2.0             # feature engineering for the day being ranked
+yfinance>=0.2.0         # `predict --fetch`
+huggingface_hub>=0.19.0 # `predict --from-hf`

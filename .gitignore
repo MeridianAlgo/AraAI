@@ -127,3 +127,6 @@ AraAI_v6eval/
 
 # Node (if any)
 node_modules/
+
+# Native ARM64 env for the Snapdragon NPU (docs/NPU.md)
+.venv-npu/
