@@ -4,9 +4,10 @@
 
 ![Python 3.9+](https://img.shields.io/badge/python-3.9+-blue.svg)
 ![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)
-![Version](https://img.shields.io/badge/version-2.0.0-green.svg)
-![Model](https://img.shields.io/badge/model-v8-blue.svg)
-[![Ara.AI v8](https://github.com/MeridianAlgo/AraAI/actions/workflows/ara-v8.yml/badge.svg)](https://github.com/MeridianAlgo/AraAI/actions/workflows/ara-v8.yml)
+![Version](https://img.shields.io/badge/version-2.1.0-green.svg)
+![Model](https://img.shields.io/badge/model-v8.1-blue.svg)
+![NPU](https://img.shields.io/badge/runs%20on-Snapdragon%20NPU-red.svg)
+[![Ara.AI](https://github.com/MeridianAlgo/AraAI/actions/workflows/ara.yml/badge.svg)](https://github.com/MeridianAlgo/AraAI/actions/workflows/ara.yml)
 [![Lint](https://github.com/MeridianAlgo/AraAI/actions/workflows/lint.yml/badge.svg)](https://github.com/MeridianAlgo/AraAI/actions/workflows/lint.yml)
 
 ## Overview
@@ -14,9 +15,11 @@
 Ara.AI v8 ranks a universe of stocks by their expected **next-day return
 relative to each other**, and holds that view as a dollar-neutral long/short
 book. It is a gradient-boosted tree ensemble over ~40 scale-free daily
-features. It trains in about eleven seconds on a CPU, needs no GPU, and the
-whole GitHub Actions pipeline — fetch, four-fold walk-forward backtest, final
-fit, publish — finishes in a few minutes.
+features. All training runs on GitHub Actions: fetch, four-fold walk-forward
+backtest, final fit, ONNX export and publish take about five minutes on a
+standard runner. Your machine only downloads the published model and scores
+the latest day, on a **Snapdragon NPU** if you have one
+([docs/NPU.md](docs/NPU.md)).
 
 It replaces v7, a 433K-parameter transformer that predicted each stock's
 absolute next-day return, retrained hourly, and had **no measured edge**:
@@ -41,28 +44,27 @@ and they cost seconds instead of minutes.
 
 ## Performance
 
-Expanding-window walk-forward, 4 folds over 2025-06-02 → 2026-08-06, retrained
-before each fold with a 1-day embargo. 99 symbols, median 70 names per day,
-297 test days. Out-of-sample, reproducible with the command in
-[Quick Start](#quick-start).
+Expanding-window walk-forward, 4 folds over 2025-06-02 → 2026-12-02, retrained
+before each fold with a 1-day embargo. 98 symbols, median 70 names per day,
+379 test days. Out-of-sample, from the CI run on 2026-12-03 and reproducible
+with the command in [Quick Start](#quick-start).
 
 | metric | v8 | reference |
 |---|---|---|
-| mean daily rank IC | **+0.0205** | 0.0 = no skill |
-| IC t-statistic | **+2.26** | > 2 is the significance bar |
-| IC hit rate | 56.6% of days | 50% = no skill |
-| long/short spread (top-5 vs bottom-5) | **+18.6 bp/day** | — |
-| long/short Sharpe (annualized, pre-cost) | +1.58 | — |
-| 1-day reversal baseline | IC +0.0025, −8.4 bp/day | v8 beats it |
+| mean daily rank IC | **+0.0208** | 0.0 = no skill |
+| IC t-statistic | **+2.51** | > 2 is the significance bar |
+| IC hit rate | 57.0% of days | 50% = no skill |
+| long/short spread (top-5 vs bottom-5) | **+16.3 bp/day** | — |
+| long/short Sharpe (annualized, pre-cost) | +1.24 | — |
+| 1-day reversal baseline | IC +0.0087, −1.8 bp/day | v8 beats it |
 
-**Read this carefully.** Positive in all four folds, stable across seed groups
-(IC +0.0204 to +0.0209, t 2.25–2.30), and it beats the naive reversal baseline.
-But t = 2.26 clears the conventional bar only just, on one window; fold 1
-(+0.0405) carries much of the average while the other three sit near +0.013
-with t < 1 individually. The long/short numbers are pre-cost and range +12.6 to
-+18.6 bp/day across seeds — ten names a day is far noisier than the IC it comes
-from. Trust the IC, treat the P&L as an illustration. A small measured edge,
-not a trading system.
+**Read this carefully.** The IC is positive in all four folds (+0.016 to
++0.033) and beats the naive reversal baseline. No single fold is significant
+on its own (t 0.98 to 1.83); the pooled t of 2.51 is what clears the bar.
+The long/short spread is pre-cost and swings from −3 to +30 bp/day across
+folds, because ten names a day is far noisier than the IC it comes from. Trust
+the IC and treat the P&L as an illustration. This is a small measured edge, not
+a trading system.
 
 Earlier versions of this table reported IC +0.0126 (t 1.08) on 50 symbols.
 Those numbers were measured on a randomly drawn *half* of the universe — the
@@ -70,9 +72,17 @@ data fetcher shuffled its symbol list, so every run saw different names. That
 is fixed; [docs/ARA_V8.md](docs/ARA_V8.md) has the before/after and separates
 how much of the improvement is more data versus a more precise measurement.
 
-Universe size is still the top lever: at 5 names per side there are few
-independent bets. Extending the symbol list in
-`scripts/fetch_and_store_data.py` is the next step.
+### What did not make the cut
+
+Three v9 candidates were built and A/B tested on GitHub Actions: a 396-name
+universe, market-regime and idiosyncratic-return features, and a rank-gauss
+target. Combined, they reach IC +0.0228 (t 3.15) on 394 names. But when
+scored on the same 98 names as v8 they reach only +0.0176, so the higher t
+comes from scoring more names per day, not from ranking better. The rule, set
+before the run, was that a candidate ships only if it beats v8 like for like,
+and none did. The defaults stay on v8. The full table and the harness are in
+[docs/V9_EXPERIMENTS.md](docs/V9_EXPERIMENTS.md). Every switch is still
+available (`--universe v9 --features v9 --target rank`).
 
 ## Quick Start
 
@@ -85,32 +95,61 @@ python -m venv venv && source venv/bin/activate   # Windows: venv\Scripts\activa
 pip install -r requirements.txt
 ```
 
+### Today's ranking (no training)
+
 ```bash
-# Fetch daily bars into training.db
-python scripts/fetch_and_store_data.py --db-file training.db --asset-type stock --limit 50
+python -m ara predict --from-hf --fetch --top 10
+```
 
-# The honest number: walk-forward backtest (~50 s)
-python -m ara eval --db-file training.db --holdout-start 2025-06-01 --folds 4
+This downloads the model CI published to Hugging Face, fetches about two years
+of daily bars, and ranks the latest completed session. It takes about 30 s and
+is mostly network time. During US market hours, today's partial bar is ignored
+until 16:15 ET.
 
-# Fit on all data and save
-python -m ara train --db-file training.db --output models/ara_v8_stocks.joblib
+### On a Snapdragon NPU
 
-# Rank the most recent day
-python -m ara predict --model-path models/ara_v8_stocks.joblib
+On a Snapdragon X laptop with a native ARM64 Python, the same command runs the
+model on the Hexagon NPU, with CPU fallback switched off:
+
+```bash
+pip install -r requirements-npu.txt
+python -m ara predict --from-hf --fetch --device npu --top 10
+```
+
+The tree ensemble is compiled into five dense tensor ops, so it fits what an
+NPU can run. It ranks identically to sklearn (Spearman 1.0000000, max error
+7e-6) in about 8 ms per call. Setup, internals and troubleshooting are in
+**[docs/NPU.md](docs/NPU.md)**.
+
+### Reproducing the backtest
+
+This is what CI runs. It is CPU-heavy, so it belongs on a runner or a
+plugged-in desktop rather than a laptop on battery.
+
+```bash
+python scripts/fetch_and_store_data.py --db-file training.db --asset-type stock --universe v8
+python -m ara eval  --db-file training.db --holdout-start 2025-06-01 --folds 4
+python -m ara train --db-file training.db --output models/ara_v8_stocks.joblib \
+                    --onnx-out models/ara_v8_stocks.onnx
+python -m ara predict --model-path models/ara_v8_stocks.onnx
 ```
 
 ### From Python
 
 ```python
-from ara import load, load_panel, make_dataset, predict
+from ara import load, load_panel, make_inference_frame, predict
 
 model = load("models/ara_v8_stocks.joblib")
-data = make_dataset(load_panel("training.db", "stock"))
-today = data[data["date"] == data["date"].max()].copy()
+feats = make_inference_frame(load_panel("training.db", "stock"))
+today = feats[feats["date"] == feats["date"].max()].copy()
 
 today["score"] = predict(model, today)          # expected return vs the universe
 print(today.sort_values("score", ascending=False)[["symbol", "score"]].head(10))
 ```
+
+Use `make_inference_frame`, not `make_dataset`. `make_dataset` needs
+tomorrow's return as the label, so it drops the latest day, which is the one
+you want to rank.
 
 `score` is a predicted **residual** return: +0.004 means "expected to beat the
 universe average by ~40 bp tomorrow", not "expected to rise 0.4%".
@@ -141,7 +180,7 @@ window. That is most of the 40× memory reduction and the speedup.
 
 | | v7 | v8 |
 |---|---|---|
-| training time | ~7 min (2000 steps, CPU) | **~11 s** |
+| training time | ~7 min (2000 steps, CPU) | **~44 s** for 1M samples on a CI runner |
 | CI dependencies | torch, accelerate, comet-ml (~200 MB) | numpy, pandas, scikit-learn (~50 MB) |
 | CI runs per day | 48 (hourly stocks + forex) | **1** |
 | model | 433,059 parameters | 3 × 400 trees, 15 leaves |
@@ -151,27 +190,38 @@ identical data. The daily schedule is not a compromise; it is the correct one.
 
 ## The CI gate
 
-`ara-v8.yml` runs the walk-forward backtest **before** fitting the shipped
-model and fails the run if mean IC is negative (`--min-ic 0.0`). Nothing
-reaches Hugging Face unless it measured a positive out-of-sample signal — which
-is precisely how v7 managed to publish an edgeless checkpoint every hour for
-months.
+`ara.yml` runs the walk-forward backtest **before** fitting the shipped
+model. It fails the run if mean IC is negative (`--min-ic 0.0`) or if the
+fetch came back with fewer than 90 symbols (`--min-symbols 90`). After the
+final fit it exports the ONNX model and checks that it matches sklearn on the
+real cross-section (max error below 1e-4 of a prediction sd; the latest run
+measured 5e-9). Nothing reaches Hugging Face unless both checks pass. Without
+the gate, v7 published an edgeless checkpoint every hour for months.
+
+Model changes go through `ara-experiments.yml` first. It fetches the data once,
+backtests each variant in parallel on identical data, and tabulates the
+results. Run it from the Actions tab, or add the `experiments` label to a PR.
 
 ## Project Structure
 
 ```
 ara/
-  features.py              Vectorized panel feature engineering
+  features.py              Vectorized panel feature engineering (v8 and v9 sets)
   model.py                 Dataset, training, evaluation, walk-forward, persistence
-  __main__.py              CLI: python -m ara train|eval|predict
+  universe.py              Symbol universes (v8: 99 names, v9: 396)
+  data.py                  Parallel yfinance fetch into SQLite
+  onnx_export.py           Tree ensemble -> dense-tensor ONNX graph for NPUs
+  npu.py                   ONNX Runtime scorer: Snapdragon NPU (QNN) or CPU
+  __main__.py              CLI: python -m ara train|eval|export|predict
 scripts/
   fetch_and_store_data.py  Market data ingestion into SQLite
-  push_to_hf.py            Uploads models to Hugging Face
+  push_to_hf.py            Uploads models (joblib, json, onnx) to Hugging Face
   hf_download.py           429-aware model download
 tests/
-  test_ara_v8.py           Lookahead, symbol-isolation, target, roundtrip, planted-signal
+  test_ara.py              Lookahead, symbol isolation, targets, ONNX/NPU parity
 .github/workflows/
-  ara-v8.yml               Daily train + backtest gate + publish
+  ara.yml                  Daily backtest gate + train + ONNX export + publish
+  ara-experiments.yml      A/B harness for model changes (manual / PR label)
   lint.yml                 Formatting and lint
   stocks.yml / forex.yml   Legacy v7 pipelines, dispatch-only
 legacy/                    Frozen v7 transformer stack — see legacy/README.md
@@ -180,6 +230,8 @@ legacy/                    Frozen v7 transformer stack — see legacy/README.md
 ## Documentation
 
 - **[Ara.AI v8](docs/ARA_V8.md)** — design rationale, measured numbers, limits
+- **[Snapdragon NPU](docs/NPU.md)**: setup, how the trees run as tensor ops, measured parity
+- [v9 experiments](docs/V9_EXPERIMENTS.md): what was tried, the ship rule, why it did not ship
 - [Legacy v7](legacy/README.md) — what it was, why it was retired, how to run it
 - [Local Benchmark Report](LOCAL_BENCHMARK_REPORT.md) — the v6/v7 audit that motivated v8
 - [Quick Start](docs/QUICK_START.md), [FAQ](docs/FAQ.md), [Model Card](docs/MODEL_CARD.md)
