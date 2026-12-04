@@ -177,7 +177,7 @@ on identical data.
 
 ## The CI gate
 
-`ara-v8.yml` runs the walk-forward backtest **before** training the shipped
+`ara.yml` (formerly `ara-v8.yml`) runs the walk-forward backtest **before** training the shipped
 model and fails the run if mean IC is negative (`--min-ic 0.0`). A degenerate
 model cannot reach Hugging Face by accident, which is how v7 published an
 edgeless checkpoint hourly for months. Raise `--min-ic` as the universe grows.

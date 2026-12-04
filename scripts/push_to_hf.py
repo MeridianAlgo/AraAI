@@ -136,15 +136,17 @@ def push_model_to_hf(model_path, model_type="stock", repo_id="meridianal/ARA.AI"
             CommitOperationAdd(path_in_repo=filename, path_or_fileobj=str(model_path)),
         ]
 
-        # v8 writes a sidecar <name>.json with training metadata; ship it in
-        # the same commit so the hub copy is self-describing.
-        sidecar = model_path.with_suffix(".json")
-        if sidecar.exists():
-            operations.append(
-                CommitOperationAdd(
-                    path_in_repo=f"models/{sidecar.name}", path_or_fileobj=str(sidecar)
+        # v8+ writes a sidecar <name>.json with training metadata, and v9 an
+        # NPU-ready <name>.onnx. Ship both in the same commit so the hub copy
+        # is self-describing and the ONNX never drifts from the joblib.
+        for suffix in (".json", ".onnx"):
+            sidecar = model_path.with_suffix(suffix)
+            if sidecar.exists():
+                operations.append(
+                    CommitOperationAdd(
+                        path_in_repo=f"models/{sidecar.name}", path_or_fileobj=str(sidecar)
+                    )
                 )
-            )
 
         model_card_content = _build_model_card(model_type)
         if model_card_content is not None:
@@ -215,7 +217,7 @@ def main():
     parser = argparse.ArgumentParser(description="Push models to Hugging Face Hub")
     parser.add_argument("--model-path", required=True, help="Path to model file")
     parser.add_argument(
-        "--model-type", default="stock", choices=["stock", "forex", "v8"], help="Model type"
+        "--model-type", default="stock", choices=["stock", "forex", "v8", "v9"], help="Model type"
     )
     parser.add_argument("--repo-id", default="meridianal/ARA.AI", help="Hugging Face repo ID")
 

@@ -4,6 +4,73 @@ All notable changes to Meridian.AI are documented here, from the first commit to
 
 ---
 
+## [v2.1.0] — 2026-12-03 — Snapdragon NPU inference, predict fixes, v9 experiment harness
+
+Model version 8.1.0. The trained model is the same v8 recipe; what changed is
+where it runs, how it is checked, and how changes to it are measured.
+
+### Snapdragon NPU
+
+- **`ara/onnx_export.py`** compiles the seed-averaged tree ensemble into a
+  dense-tensor ONNX graph (Hummingbird's GEMM strategy) over bin indices. Every
+  comparison is between small integers, which fp16 represents exactly, so tree
+  routing on the NPU matches sklearn exactly.
+- **`ara/npu.py`** scores with ONNX Runtime on the Hexagon NPU through the QNN
+  execution provider (the `onnxruntime-qnn` 2.x plugin EP). It runs in
+  `power_saver` mode, keeps a compiled-context cache (first load ~5 s, later
+  loads <1 s), and with `--device npu` switches off CPU fallback.
+- Measured on a Snapdragon X Elite against the production model on live data:
+  Spearman 1.0000000 against sklearn, max error 7e-6 (prediction sd 1.2e-3),
+  ~8 ms per 400-name call.
+- `requirements-npu.txt` installs just the inference runtime, without sklearn
+  or scipy. Setup guide: [NPU.md](NPU.md).
+
+### Training stays off the laptop
+
+- CI exports the ONNX model after the final fit, checks it against the joblib
+  model on the real cross-section, and publishes it to Hugging Face with the
+  joblib.
+- `python -m ara predict --from-hf --fetch [--device npu]` downloads the
+  CI-trained model, fetches about two years of bars, and ranks the latest
+  session. No local training.
+
+### Fixes
+
+- **`predict` ranked the previous day.** It built features with
+  `make_dataset`, which drops the latest day because that day has no
+  next-day label yet. The new `make_inference_frame` keeps it.
+- **Partial intraday bars.** During US market hours Yahoo returns today's bar
+  as a running snapshot. `predict` now ignores it until 16:15 ET.
+- The data fetch retries failed symbols and runs in parallel (`ara/data.py`).
+  The universe now lives in `ara/universe.py`, so the fetch side and the model
+  side read the same list.
+- The CI gate also fails when fewer than 90 symbols come back
+  (`--min-symbols`).
+
+### v9 candidates: built, measured, not shipped
+
+A 396-name universe, market-regime/idiosyncratic features (`--features v9`)
+and a rank-gauss target (`--target rank`) were A/B tested in the new
+`ara-experiments.yml` harness. Combined, they score IC +0.0228 (t 3.15) on 394
+names, but only +0.0176 when scored on v8's names, against v8's +0.0208. They
+failed the ship rule set before the run, so the defaults stay on v8. Details:
+[V9_EXPERIMENTS.md](V9_EXPERIMENTS.md).
+
+### Current numbers (4-fold walk-forward, 2025-06-02 → 2026-12-02)
+
+98 symbols and 379 test days: mean daily rank IC **+0.0208** (t 2.51), hit
+rate 57.0%, long/short +16.3 bp/day pre-cost (Sharpe +1.24). The 1-day
+reversal baseline scores IC +0.0087.
+
+### Repository
+
+- `ara-v8.yml` is renamed to `ara.yml`, and `tests/test_ara_v8.py` to
+  `tests/test_ara.py`, which now has 15 tests, including ONNX parity for both
+  targets and an NPU test that is skipped when no NPU is present.
+- `onnx` and `onnxruntime` are added to `requirements.txt`.
+
+---
+
 ## [v2.0.0] — 2026-08-08 — Ara.AI v8: cross-sectional stock ranking
 
 The v7 transformer is retired as the production stock model and frozen under

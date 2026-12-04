@@ -1,6 +1,6 @@
 name: Stock Training (legacy v7)
 
-# FROZEN — superseded by ara-v8.yml. The hourly cron is gone: this pipeline
+# FROZEN — superseded by ara.yml. The hourly cron is gone: this pipeline
 # retrained a transformer 24x a day on daily bars that change once a day, and
 # the resulting checkpoint had no measured edge (50.23% direction vs a 51.44%
 # always-up baseline). Kept dispatch-only so the v7 checkpoints stay

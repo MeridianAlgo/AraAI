@@ -1,11 +1,16 @@
-# Ara.AI v8 runtime. No torch, no accelerate, no GPU stack: the model is a
+# Ara.AI runtime + CI. No torch, no accelerate, no GPU stack: the model is a
 # gradient-boosted tree ensemble. Installing this on a CI runner takes seconds.
+# For running the model on a Snapdragon NPU, see requirements-npu.txt.
 # The frozen v7 transformer's dependencies live in legacy/requirements.txt.
 
 numpy>=1.24
 pandas>=2.0
 scikit-learn>=1.3
 joblib>=1.3
+
+# NPU export (onnx) and its CPU parity check (onnxruntime)
+onnx>=1.15
+onnxruntime>=1.17
 
 # Market data + publishing
 yfinance>=0.2.0

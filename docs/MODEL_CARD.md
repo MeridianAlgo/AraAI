@@ -18,6 +18,7 @@ transformer checkpoints are kept for reproducibility only.
 | file | model | status |
 |---|---|---|
 | `models/ara_v8_stocks.joblib` | Ara.AI v8, cross-sectional gradient-boosted ranker | **current** |
+| `models/ara_v8_stocks.onnx` | the same model as a dense-tensor ONNX graph, for Snapdragon NPUs and ONNX Runtime | **current** |
 | `models/ara_v8_stocks.json` | v8 training metadata | current |
 | `models/Meridian.AI_Stocks.pt` | v7 transformer, absolute next-day return | frozen |
 | `models/Meridian.AI_Forex.pt` | v7 transformer, forex | frozen |
@@ -50,26 +51,27 @@ be compared against an always-up baseline.
 
 ## Performance
 
-Expanding-window walk-forward, 4 folds over 2025-06-02 → 2026-08-06, retrained
+Expanding-window walk-forward, 4 folds over 2025-06-02 → 2026-12-02, retrained
 from scratch before each fold with a 1-day embargo between train and test.
-99 symbols, median 70 names per day, 297 test days.
+98 symbols, median 70 names per day, 379 test days. CI re-measures this on
+every daily run and publishes nothing when the IC is negative.
 
 | metric | value | reference |
 |---|---|---|
-| mean daily rank IC | +0.0205 | 0.0 = no skill |
-| IC t-statistic | +2.26 | > 2 is the significance bar |
-| IC hit rate | 56.6% of days | 50% = no skill |
-| long/short spread, top-5 vs bottom-5 | +18.6 bp/day | — |
-| long/short Sharpe, annualized, **pre-cost** | +1.58 | — |
-| 1-day reversal baseline | IC +0.0025, −8.4 bp/day | v8 beats it |
-| direction accuracy on residual | 51.03% | 50% = no skill |
+| mean daily rank IC | +0.0208 | 0.0 = no skill |
+| IC t-statistic | +2.51 | > 2 is the significance bar |
+| IC hit rate | 57.0% of days | 50% = no skill |
+| long/short spread, top-5 vs bottom-5 | +16.3 bp/day | — |
+| long/short Sharpe, annualized, **pre-cost** | +1.24 | — |
+| 1-day reversal baseline | IC +0.0087, −1.8 bp/day | v8 beats it |
+| direction accuracy on residual | 50.98% | 50% = no skill |
 
-Positive in all four folds and stable across seed groups (IC +0.0204 to
-+0.0209, t 2.25–2.30). **t = 2.26 clears the conventional bar only just**, on a
-single window, and one fold (+0.0405) carries much of the average while the
-other three sit near +0.013 with t < 1 individually. The long/short figures are
-pre-cost and would not survive daily turnover on a five-name-per-side book at
-retail commissions. Treat this as a small measured edge, not a trading system.
+The IC is positive in all four folds (+0.016 to +0.033), but no fold is
+significant on its own (t 0.98 to 1.83); the pooled t is what clears the bar.
+The long/short spread ranges from −3 to +30 bp/day across folds. It is
+pre-cost, and it would not survive daily turnover on a five-name-per-side book
+at retail commissions. Treat this as a small measured edge, not a trading
+system.
 
 ### v7, for comparison
 
@@ -106,12 +108,41 @@ p = joblib.load("ara_v8_stocks.joblib")   # {"models": [...], "features": [...],
 # scores = np.mean([m.predict(X) for m in p["models"]], axis=0) / 100.0
 ```
 
-The repository provides the whole path:
+The repository provides the whole path: download this model, fetch bars, and
+rank the latest session.
 
 ```bash
 pip install -r requirements.txt
-python -m ara predict --db-file training.db --model-path models/ara_v8_stocks.joblib
+python -m ara predict --from-hf --fetch --top 10
 ```
+
+### ONNX / Snapdragon NPU
+
+`ara_v8_stocks.onnx` encodes the same trees as five dense tensor ops (Gather,
+Less, MatMul, Equal, MatMul) over **bin indices**, so it runs on NPUs that have
+no tree-ensemble op. The feature order, bin edges and output scale are stored
+in the model's `metadata_props`, so the file is self-contained. The batch size
+is fixed at 512 rows; pad shorter inputs. CI checks it against the joblib model
+on every run (latest max error 5e-9). On a Snapdragon X Elite Hexagon NPU in
+fp16, it ranks identically to sklearn (Spearman 1.0000000, max error 7e-6) in
+about 8 ms per call.
+
+```bash
+pip install -r requirements-npu.txt       # needs a native ARM64 Python
+python -m ara predict --from-hf --fetch --device npu --top 10
+```
+
+```python
+from ara import load_panel, make_inference_frame
+from ara.npu import OnnxModel
+
+m = OnnxModel("ara_v8_stocks.onnx", device="auto")   # NPU if present, else CPU
+f = make_inference_frame(load_panel("training.db"), m.meta["feature_set"])
+today = f[f["date"] == f["date"].max()].copy()
+today["score"] = m.predict(today)
+```
+
+See [`docs/NPU.md`](https://github.com/MeridianAlgo/AraAI/blob/main/docs/NPU.md).
 
 ## Disclaimer
 

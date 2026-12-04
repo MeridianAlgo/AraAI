@@ -1,5 +1,16 @@
 """Ara.AI v8 — cross-sectional gradient-boosted stock model.
 
+Three candidate upgrades are built in behind switches, each measurable against
+v8 on identical data by .github/workflows/ara-experiments.yml:
+
+* `--universe v9`  399 names instead of 99
+* `--features v9`  + market regime, rolling beta, idiosyncratic returns
+* `--target rank`  per-day rank-gauss residual instead of the winsorized one
+
+None of them beat v8 like for like in the 2026-12 run (docs/V9_EXPERIMENTS.md),
+so the defaults stay v8. The shipped model also exports to ONNX as plain tensor
+ops (ara/onnx_export.py) and runs on a Snapdragon Hexagon NPU (ara/npu.py).
+
 What changed from v7 and why
 ----------------------------
 v7 was a 433K-parameter transformer (GQA + MoE + RoPE) trained to predict each
@@ -36,12 +47,19 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from sklearn.ensemble import HistGradientBoostingRegressor
 
+from . import universe as U
 from .features import build_features, feature_cols
 
-MODEL_VERSION = "8.0.0"
+MODEL_VERSION = "8.1.0"
 ARCHITECTURE_NAME = "AraAI-v8-CrossSectional"
+
+TARGETS = ("resid", "rank")
+# Defaults are the v8 recipe: the v9 candidates did not beat it like for
+# like (docs/V9_EXPERIMENTS.md). Change a default only on a measured win.
+DEFAULT_TARGET = "resid"
+DEFAULT_FEATURES = "v8"
+DEFAULT_UNIVERSE = "v8"
 
 # A day needs enough names for a cross-sectional rank to mean anything.
 MIN_UNIVERSE = 10
@@ -55,15 +73,23 @@ N_SEEDS = 3
 
 @dataclass
 class TrainResult:
-    models: list[HistGradientBoostingRegressor]
+    # HistGradientBoostingRegressor instances. sklearn/scipy are imported
+    # lazily so scoring with the ONNX model (ara.npu) needs neither.
+    models: list
     features: list[str]
     n_train: int
     train_seconds: float
     meta: dict = field(default_factory=dict)
 
 
-def load_panel(db_file: str | Path, asset_type: str = "stock") -> pd.DataFrame:
-    """Read daily bars straight out of the training DB."""
+def load_panel(
+    db_file: str | Path, asset_type: str = "stock", universe: str | None = None
+) -> pd.DataFrame:
+    """Read daily bars straight out of the training DB.
+
+    `universe` ("v8"/"v9") restricts to that symbol list, so a DB fetched for
+    the big universe can still reproduce a small-universe run exactly.
+    """
     with sqlite3.connect(str(db_file)) as conn:
         df = pd.read_sql_query(
             "SELECT symbol, date, open, high, low, close, volume FROM market_data "
@@ -71,15 +97,30 @@ def load_panel(db_file: str | Path, asset_type: str = "stock") -> pd.DataFrame:
             conn,
             params=(asset_type,),
         )
+    if universe is not None:
+        df = df[df["symbol"].isin(U.get(universe))].reset_index(drop=True)
     if df.empty:
         raise ValueError(f"no {asset_type} 1d rows in {db_file}")
     df["date"] = pd.to_datetime(df["date"]).dt.normalize()
     return df
 
 
-def make_dataset(df: pd.DataFrame) -> pd.DataFrame:
-    """Features + cross-sectional residual target, cleaned and date-sorted."""
-    f = build_features(df)
+def make_dataset(
+    df: pd.DataFrame, target: str = DEFAULT_TARGET, feature_set: str = DEFAULT_FEATURES
+) -> pd.DataFrame:
+    """Features + cross-sectional residual target, cleaned and date-sorted.
+
+    target="resid": the residual return winsorized at 4 per-day sigma (v8).
+    target="rank":  the residual's within-day rank mapped through the inverse
+                    normal CDF. Each day contributes the same N(0,1)-shaped
+                    target whatever its volatility, so one crash day cannot
+                    dominate the squared-error fit, and the loss lines up with
+                    the rank IC the model is judged on.
+    Scoring always uses the raw residual (from `fwd_ret`), whatever the target.
+    """
+    if target not in TARGETS:
+        raise ValueError(f"unknown target {target!r}; choose from {TARGETS}")
+    f = build_features(df, feature_set=feature_set)
     cols = feature_cols(f)
     f = f[np.isfinite(f["fwd_ret"]) & f[cols].notna().all(axis=1)]
 
@@ -90,8 +131,36 @@ def make_dataset(df: pd.DataFrame) -> pd.DataFrame:
     grp = f.groupby("date")["fwd_ret"]
     resid = f["fwd_ret"] - grp.transform("mean")
     sd = grp.transform("std")
-    f["target"] = resid.clip(-WINSOR_SIGMA * sd, WINSOR_SIGMA * sd)
-    return f.sort_values("date", kind="stable").reset_index(drop=True)
+    if target == "resid":
+        f["target"] = resid.clip(-WINSOR_SIGMA * sd, WINSOR_SIGMA * sd)
+    else:
+        from scipy.special import ndtri
+
+        n = grp.transform("size")
+        pct = (resid.groupby(f["date"]).rank(method="average") - 0.5) / n
+        f["target"] = ndtri(pct.to_numpy())
+    out = f.sort_values("date", kind="stable").reset_index(drop=True)
+    out.attrs["target_kind"] = target
+    out.attrs["feature_set"] = feature_set
+    # Typical cross-sectional residual sd: maps rank-gauss scores back to
+    # return units at predict time.
+    out.attrs["resid_sd"] = float(sd.groupby(f["date"]).first().median())
+    return out
+
+
+def make_inference_frame(df: pd.DataFrame, feature_set: str = DEFAULT_FEATURES) -> pd.DataFrame:
+    """Features for scoring, INCLUDING the latest bar.
+
+    make_dataset() needs a known next-day return, so it always drops the most
+    recent day — the one you actually want to rank. (v8's `predict` used it and
+    so printed the previous session's ranking.) This keeps every row whose
+    features are complete, on days with a usable cross-section.
+    """
+    f = build_features(df, feature_set=feature_set)
+    cols = feature_cols(f)
+    f = f[f[cols].notna().all(axis=1) & np.isfinite(f[cols]).all(axis=1)]
+    counts = f.groupby("date")["symbol"].transform("size")
+    return f[counts >= MIN_UNIVERSE].sort_values("date", kind="stable").reset_index(drop=True)
 
 
 def train(
@@ -104,11 +173,22 @@ def train(
     data - the spread between seeds is ~60% of the effect. Averaging costs a few
     seconds and removes the lottery.
     """
+    from sklearn.ensemble import HistGradientBoostingRegressor
+
     cols = feature_cols(data)
+    target_kind = data.attrs.get("target_kind", "resid")
     t0 = time.time()
     X = data[cols].to_numpy(np.float32)
-    # Target is ~1e-2; scale to percent so tree split gains are not denormal.
-    y = data["target"].to_numpy(np.float64) * 100.0
+    if target_kind == "resid":
+        # Target is ~1e-2; scale to percent so tree split gains are not
+        # denormal. predict() multiplies back by out_scale.
+        y = data["target"].to_numpy(np.float64) * 100.0
+        out_scale = 0.01
+    else:
+        # Rank-gauss target is already O(1); one unit of it is roughly one
+        # daily cross-sectional sd of residual return.
+        y = data["target"].to_numpy(np.float64)
+        out_scale = float(data.attrs.get("resid_sd", 0.015))
     models = []
     for i in range(n_seeds):
         m = HistGradientBoostingRegressor(
@@ -138,6 +218,13 @@ def train(
             "n_symbols": int(data["symbol"].nunique()),
             "seed": seed,
             "n_seeds": n_seeds,
+            "max_iter": max_iter,
+            "target": target_kind,
+            "feature_set": data.attrs.get("feature_set", "v8"),
+            "n_features": len(cols),
+            # Mean raw booster output x out_scale = residual return. Stored so
+            # an exported model (ONNX) reproduces predict() exactly.
+            "out_scale": out_scale,
         },
     )
 
@@ -145,7 +232,9 @@ def train(
 def predict(res: TrainResult, data: pd.DataFrame) -> np.ndarray:
     """Predicted residual return (in return units, not percent)."""
     X = data[res.features].to_numpy(np.float32)
-    return np.mean([m.predict(X) for m in res.models], axis=0) / 100.0
+    raw = np.mean([m.predict(X) for m in res.models], axis=0)
+    # v8 checkpoints predate out_scale; they were trained on percent targets.
+    return raw * float(res.meta.get("out_scale", 0.01))
 
 
 # --------------------------------------------------------------------------
@@ -235,11 +324,17 @@ def walk_forward(
     seed: int = 0,
     max_iter: int = 400,
     n_seeds: int = N_SEEDS,
+    eval_symbols: tuple[str, ...] | None = None,
 ) -> dict:
     """Expanding-window backtest: retrain before each fold, never look ahead.
 
     Fold i trains on everything up to (fold start - embargo) and tests on the
     fold. This is the honest number; a single split can get lucky on one regime.
+
+    `eval_symbols` scores only those names (training still sees everything).
+    That is how a bigger-universe model is compared with v8 like for like:
+    same 99 names, same days, so a higher IC cannot come from a denser
+    cross-section alone.
     """
     cut = pd.Timestamp(start)
     days = np.array(sorted(data.loc[data["date"] >= cut, "date"].unique()))
@@ -247,15 +342,18 @@ def walk_forward(
         raise ValueError(f"only {len(days)} test days on/after {start}")
     bounds = np.array_split(days, folds)
 
-    per_fold, total_train_s = [], 0.0
+    per_fold, total_train_s, scored = [], 0.0, []
     for i, chunk in enumerate(bounds):
         f0, f1 = chunk[0], chunk[-1]
         tr = data[data["date"] < f0 - pd.Timedelta(days=embargo_days)]
         te = data[(data["date"] >= f0) & (data["date"] <= f1)]
+        if eval_symbols is not None:
+            te = te[te["symbol"].isin(eval_symbols)]
         if tr.empty or te.empty:
             continue
         res = train(tr, seed=seed, max_iter=max_iter, n_seeds=n_seeds)
         total_train_s += res.train_seconds
+        scored.append(te.groupby("date").size())
         m = evaluate(res, te)
         m["fold"] = i
         m["n_train"] = res.n_train
@@ -279,6 +377,14 @@ def walk_forward(
         "n_symbols": int(data["symbol"].nunique()),
         "n_samples": int(len(data)),
         "median_universe_per_day": float(data.groupby("date").size().median()),
+        "target": data.attrs.get("target_kind", "resid"),
+        "feature_set": data.attrs.get("feature_set", "v8"),
+        "n_features": len(feature_cols(data)),
+        "n_seeds": n_seeds,
+        "max_iter": max_iter,
+        "eval_symbols": None if eval_symbols is None else len(eval_symbols),
+        # Names actually scored per test day: the size of each daily IC sample.
+        "n_test_per_day": float(pd.concat(scored).median()),
         "folds": per_fold,
         "pooled": {
             "n_days": int(len(ic)),
