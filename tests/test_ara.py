@@ -230,3 +230,69 @@ def test_onnx_runs_on_the_npu(tmp_path):
     out = m.predict(data)
     assert np.abs(out - ref).max() < 0.01 * ref.std()
     assert pd.Series(out).corr(pd.Series(ref), method="spearman") > 0.9999
+
+
+# --------------------------------------------------------------------------
+# Alternative architectures (ara/architectures.py)
+# --------------------------------------------------------------------------
+
+_NEEDS = {"lgbm_rank": "lightgbm", "mlp": "torch", "blend": "torch"}
+
+
+def _skip_without(model):
+    if model in _NEEDS:
+        pytest.importorskip(_NEEDS[model])
+
+
+@pytest.mark.parametrize("model", ["lgbm_rank", "ridge", "mlp", "blend"])
+def test_architecture_learns_and_roundtrips(model, tmp_path):
+    """Each candidate must find a planted cross-sectional signal, and survive
+    save/load with identical predictions (no torch needed to score)."""
+    _skip_without(model)
+    data = make_dataset(_panel(n_symbols=20, n_days=400, seed=7)).copy()
+    data["target"] = (data["xs_rsi_14"] - 0.5) * 0.02
+    res = train(data, max_iter=40, n_seeds=1, model=model)
+    pred = predict(res, data)
+    assert np.isfinite(pred).all()
+    ic = (
+        pd.DataFrame({"d": data["date"], "p": pred, "y": data["target"]})
+        .groupby("d")[["p", "y"]]
+        .corr(method="spearman")
+        .xs("p", level=1)["y"]
+        .mean()
+    )
+    assert ic > 0.8, f"{model} mean daily IC on a planted signal: {ic:.3f}"
+    assert res.meta["model"] == model
+    # out_scale maps scores to return units with the right sign.
+    assert res.meta["out_scale"] > 0
+
+    path = save(res, tmp_path / f"{model}.joblib")
+    np.testing.assert_allclose(predict(load(path), data), pred, rtol=1e-6, atol=1e-12)
+
+
+def test_xs_gauss_is_per_day_and_scale_free():
+    from ara.architectures import xs_gauss
+
+    data = make_dataset(_panel())
+    cols = feature_cols(data)
+    Z = xs_gauss(data, cols)
+    assert Z.shape == (len(data), len(cols)) and np.isfinite(Z).all()
+    # Scaling a feature by a positive constant on one day changes nothing.
+    d0 = data["date"].iloc[len(data) // 2]
+    bumped = data.copy()
+    bumped.loc[bumped["date"] == d0, cols[0]] *= 37.0
+    np.testing.assert_array_equal(xs_gauss(bumped, cols), Z)
+    # Calendar features are constant within a day and must map to exactly 0.
+    if "dow" in cols:
+        assert np.all(Z[:, cols.index("dow")] == 0)
+
+
+def test_walk_forward_reports_daily_ic_for_paired_tests():
+    from ara import walk_forward
+
+    data = make_dataset(_panel(n_symbols=15, n_days=600))
+    start = str(pd.Timestamp(data["date"].unique()[-120]).date())
+    rep = walk_forward(data, start=start, folds=2, max_iter=20, n_seeds=1, model="ridge")
+    assert rep["model"] == "ridge"
+    assert len(rep["daily_ic"]) == rep["pooled"]["n_days"]
+    assert abs(np.mean(list(rep["daily_ic"].values())) - rep["pooled"]["mean_ic"]) < 1e-5

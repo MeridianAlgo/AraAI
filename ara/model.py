@@ -1,7 +1,10 @@
 """Ara.AI v8 — cross-sectional gradient-boosted stock model.
 
-Three candidate upgrades are built in behind switches, each measurable against
-v8 on identical data by .github/workflows/ara-experiments.yml:
+Candidate upgrades are built in behind switches, each measurable against v8
+on identical data by .github/workflows/ara-experiments.yml:
+
+* `--model`  the architecture: hgb (v8), lgbm_rank, ridge, mlp, blend
+             (ara/architectures.py, docs/ARCHITECTURES.md)
 
 * `--universe v9`  399 names instead of 99
 * `--features v9`  + market regime, rolling beta, idiosyncratic returns
@@ -60,6 +63,9 @@ TARGETS = ("resid", "rank")
 DEFAULT_TARGET = "resid"
 DEFAULT_FEATURES = "v8"
 DEFAULT_UNIVERSE = "v8"
+# Architecture (ara/architectures.py). "hgb" is the v8 booster; the others are
+# candidates measured against it in ara-experiments.yml.
+DEFAULT_MODEL = "hgb"
 
 # A day needs enough names for a cross-sectional rank to mean anything.
 MIN_UNIVERSE = 10
@@ -164,20 +170,67 @@ def make_inference_frame(df: pd.DataFrame, feature_set: str = DEFAULT_FEATURES) 
 
 
 def train(
-    data: pd.DataFrame, seed: int = 0, max_iter: int = 400, n_seeds: int = N_SEEDS
+    data: pd.DataFrame,
+    seed: int = 0,
+    max_iter: int = 400,
+    n_seeds: int = N_SEEDS,
+    model: str = DEFAULT_MODEL,
 ) -> TrainResult:
-    """Fit the booster on every row of `data` (already time-filtered by caller).
+    """Fit `model` on every row of `data` (already time-filtered by caller).
 
-    Trains `n_seeds` boosters and averages them at predict time. The signal here
+    For hgb, trains `n_seeds` boosters and averages them at predict time. The signal here
     is weak enough that a single seed's IC swings +0.010 to +0.016 on the same
     data - the spread between seeds is ~60% of the effect. Averaging costs a few
     seconds and removes the lottery.
     """
-    from sklearn.ensemble import HistGradientBoostingRegressor
-
     cols = feature_cols(data)
     target_kind = data.attrs.get("target_kind", "resid")
     t0 = time.time()
+    if model != "hgb":
+        from .architectures import build
+
+        est = build(model, seed=seed, max_iter=max_iter, n_seeds=n_seeds).fit(data, cols)
+        raw = est.predict(data, cols)
+        # These models output a score, not a return. One least-squares slope
+        # onto the training target (in return units) maps it to residual
+        # return for display. abs(): a scale must never flip the ranking,
+        # which is all that is evaluated.
+        r = data["target"].to_numpy(np.float64)
+        if target_kind == "rank":
+            r = r * float(data.attrs.get("resid_sd", 0.015))
+        out_scale = abs(float(raw @ r / max(float(raw @ raw), 1e-12))) or 1e-12
+        models = [est]
+    else:
+        models, out_scale = _train_hgb(data, cols, target_kind, seed, max_iter, n_seeds)
+    return TrainResult(
+        models=models,
+        features=cols,
+        n_train=len(data),
+        train_seconds=time.time() - t0,
+        meta={
+            "model_version": MODEL_VERSION,
+            "architecture": ARCHITECTURE_NAME,
+            "model": model,
+            "trained_at": pd.Timestamp.now("UTC").isoformat(),
+            "train_start": str(data["date"].min().date()),
+            "train_end": str(data["date"].max().date()),
+            "n_symbols": int(data["symbol"].nunique()),
+            "seed": seed,
+            "n_seeds": n_seeds,
+            "max_iter": max_iter,
+            "target": target_kind,
+            "feature_set": data.attrs.get("feature_set", "v8"),
+            "n_features": len(cols),
+            # Mean raw model output x out_scale = residual return. Stored so
+            # an exported model (ONNX) reproduces predict() exactly.
+            "out_scale": out_scale,
+        },
+    )
+
+
+def _train_hgb(data, cols, target_kind, seed, max_iter, n_seeds):
+    from .architectures import fit_hgb
+
     X = data[cols].to_numpy(np.float32)
     if target_kind == "resid":
         # Target is ~1e-2; scale to percent so tree split gains are not
@@ -189,48 +242,18 @@ def train(
         # daily cross-sectional sd of residual return.
         y = data["target"].to_numpy(np.float64)
         out_scale = float(data.attrs.get("resid_sd", 0.015))
-    models = []
-    for i in range(n_seeds):
-        m = HistGradientBoostingRegressor(
-            loss="squared_error",
-            max_iter=max_iter,
-            learning_rate=0.03,
-            max_leaf_nodes=15,
-            min_samples_leaf=200,
-            l2_regularization=1.0,
-            max_features=0.7,
-            early_stopping=False,  # sklearn's split is random, which leaks across time
-            random_state=seed + i,
-        )
-        m.fit(X, y)
-        models.append(m)
-    return TrainResult(
-        models=models,
-        features=cols,
-        n_train=len(data),
-        train_seconds=time.time() - t0,
-        meta={
-            "model_version": MODEL_VERSION,
-            "architecture": ARCHITECTURE_NAME,
-            "trained_at": pd.Timestamp.now("UTC").isoformat(),
-            "train_start": str(data["date"].min().date()),
-            "train_end": str(data["date"].max().date()),
-            "n_symbols": int(data["symbol"].nunique()),
-            "seed": seed,
-            "n_seeds": n_seeds,
-            "max_iter": max_iter,
-            "target": target_kind,
-            "feature_set": data.attrs.get("feature_set", "v8"),
-            "n_features": len(cols),
-            # Mean raw booster output x out_scale = residual return. Stored so
-            # an exported model (ONNX) reproduces predict() exactly.
-            "out_scale": out_scale,
-        },
-    )
+    return fit_hgb(X, y, seed, max_iter, n_seeds), out_scale
 
 
 def predict(res: TrainResult, data: pd.DataFrame) -> np.ndarray:
-    """Predicted residual return (in return units, not percent)."""
+    """Predicted residual return (in return units, not percent).
+
+    Non-hgb models normalise features within each day, so `data` should hold
+    whole days (it always does in predict/evaluate).
+    """
+    if res.meta.get("model", "hgb") != "hgb":
+        raw = res.models[0].predict(data, res.features)
+        return raw * float(res.meta["out_scale"])
     X = data[res.features].to_numpy(np.float32)
     raw = np.mean([m.predict(X) for m in res.models], axis=0)
     # v8 checkpoints predate out_scale; they were trained on percent targets.
@@ -270,8 +293,15 @@ def _sharpe(s: pd.Series) -> float:
     return float(s.mean() / s.std(ddof=1) * np.sqrt(252)) if len(s) > 1 and s.std() else 0.0
 
 
-def evaluate(res: TrainResult, test: pd.DataFrame, k: int = 5) -> dict:
+def evaluate(
+    res: TrainResult, test: pd.DataFrame, k: int = 5, eval_symbols: tuple[str, ...] | None = None
+) -> dict:
+    # Predict on the full cross-section (per-day normalisation must see the
+    # same peers as in training), then score only the requested names.
     pred = predict(res, test)
+    if eval_symbols is not None:
+        keep = test["symbol"].isin(eval_symbols).to_numpy()
+        test, pred = test[keep], pred[keep]
     y_resid = test["fwd_ret"].to_numpy() - test.groupby("date")["fwd_ret"].transform("mean")
     y_raw = test["fwd_ret"].to_numpy()
 
@@ -325,6 +355,7 @@ def walk_forward(
     max_iter: int = 400,
     n_seeds: int = N_SEEDS,
     eval_symbols: tuple[str, ...] | None = None,
+    model: str = DEFAULT_MODEL,
 ) -> dict:
     """Expanding-window backtest: retrain before each fold, never look ahead.
 
@@ -347,14 +378,13 @@ def walk_forward(
         f0, f1 = chunk[0], chunk[-1]
         tr = data[data["date"] < f0 - pd.Timedelta(days=embargo_days)]
         te = data[(data["date"] >= f0) & (data["date"] <= f1)]
-        if eval_symbols is not None:
-            te = te[te["symbol"].isin(eval_symbols)]
         if tr.empty or te.empty:
             continue
-        res = train(tr, seed=seed, max_iter=max_iter, n_seeds=n_seeds)
+        res = train(tr, seed=seed, max_iter=max_iter, n_seeds=n_seeds, model=model)
         total_train_s += res.train_seconds
-        scored.append(te.groupby("date").size())
-        m = evaluate(res, te)
+        te_scored = te if eval_symbols is None else te[te["symbol"].isin(eval_symbols)]
+        scored.append(te_scored.groupby("date").size())
+        m = evaluate(res, te, eval_symbols=eval_symbols)
         m["fold"] = i
         m["n_train"] = res.n_train
         m["train_seconds"] = round(res.train_seconds, 2)
@@ -371,6 +401,7 @@ def walk_forward(
     return {
         "architecture": ARCHITECTURE_NAME,
         "model_version": MODEL_VERSION,
+        "model": model,
         # The universe defines what "cross-sectional" means, so it belongs in
         # the report: two runs on different symbol sets are not comparable, and
         # that is not visible from the metrics alone.
@@ -410,6 +441,10 @@ def walk_forward(
             ),
         },
         "total_train_seconds": round(total_train_s, 2),
+        # Per-day IC, so two runs on the same names and days can be compared
+        # with a paired test: daily IC differences are far less noisy than
+        # either model's IC on its own.
+        "daily_ic": {str(pd.Timestamp(d).date()): round(float(v), 6) for d, v in ic.items()},
     }
 
 
