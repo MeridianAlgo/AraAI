@@ -19,6 +19,7 @@ import pandas as pd
 
 from . import model as M
 from . import universe as U
+from .architectures import MODELS
 from .features import FEATURE_SETS
 
 HF_REPO = "meridianal/ARA.AI"
@@ -46,10 +47,12 @@ def cmd_train(args):
     if args.train_end:
         data = data[data["date"] < pd.Timestamp(args.train_end)]
         print(f"  train cutoff {args.train_end}: {len(data):,} samples")
-    res = M.train(data, seed=args.seed, max_iter=args.max_iter, n_seeds=args.n_seeds)
+    res = M.train(
+        data, seed=args.seed, max_iter=args.max_iter, n_seeds=args.n_seeds, model=args.model
+    )
     res.meta["universe"] = args.universe
     out = M.save(res, args.output)
-    print(f"  trained {res.n_train:,} samples in {res.train_seconds:.1f}s -> {out}")
+    print(f"  trained {args.model}: {res.n_train:,} samples in {res.train_seconds:.1f}s -> {out}")
     if args.onnx_out:
         _export(res, args.onnx_out, args.batch)
     return 0
@@ -57,6 +60,10 @@ def cmd_train(args):
 
 def _export(res, path, batch):
     from .onnx_export import export_onnx
+
+    if res.meta.get("model", "hgb") != "hgb":
+        print(f"  ONNX export supports the hgb model only; skipped for {res.meta['model']}")
+        return None
 
     p = export_onnx(res, path, batch=batch)
     print(f"  exported ONNX ({p.stat().st_size / 1e6:.1f} MB, batch {batch}) -> {p}")
@@ -79,6 +86,7 @@ def cmd_eval(args):
         max_iter=args.max_iter,
         n_seeds=args.n_seeds,
         eval_symbols=eval_syms,
+        model=args.model,
     )
     report["universe"] = args.universe
     report["eval_universe"] = args.eval_universe or args.universe
@@ -218,6 +226,9 @@ def main(argv=None):
     common.add_argument("--universe", default=M.DEFAULT_UNIVERSE, choices=sorted(U.UNIVERSES))
     common.add_argument("--features", default=M.DEFAULT_FEATURES, choices=FEATURE_SETS)
     common.add_argument("--target", default=M.DEFAULT_TARGET, choices=M.TARGETS)
+    common.add_argument(
+        "--model", default=M.DEFAULT_MODEL, choices=MODELS, help="architecture (train/eval)"
+    )
 
     ap = argparse.ArgumentParser(
         prog="ara", parents=[common], description="Ara.AI cross-sectional stock model"

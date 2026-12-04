@@ -1,0 +1,8 @@
+# Extra dependencies for the architecture experiments (ara-experiments.yml).
+# The production model needs none of these. Install torch's CPU-only wheel
+# first, or pip pulls the multi-GB CUDA build:
+#   pip install torch --index-url https://download.pytorch.org/whl/cpu
+#   pip install -r requirements.txt -r requirements-experiments.txt
+lightgbm>=4.0
+torch>=2.2
+scipy>=1.10

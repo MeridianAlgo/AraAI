@@ -1,13 +1,14 @@
 name: Ara.AI experiments
 
 # A/B harness. Fetches the universe once, then runs the walk-forward backtest
-# for each variant in parallel on identical data, and tabulates the results.
-# Every model change is measured here, on GitHub's runners, before it can
-# become the default — nobody's laptop trains anything.
+# for each variant in parallel on identical data, and tabulates the results
+# with a paired daily-IC test against the control (row A). Every model change
+# is measured here, on GitHub's runners, before it can become the default.
+# Nobody's laptop trains anything.
 #
-# Rows that differ in one switch isolate that switch. The "@v8 names" rows
-# train on the big universe but score only the original 99 names, so a gain
-# there cannot come from a denser cross-section making the IC less noisy.
+# Current matrix: the architecture bake-off (docs/ARCHITECTURES.md, which
+# holds the ship rule). Earlier runs compared universes, features and
+# targets (docs/V9_EXPERIMENTS.md); those switches still work in `args`.
 #
 # Seven runners per run, so it does not fire on every push: run it from the
 # Actions tab, or add the `experiments` label to a PR.
@@ -53,39 +54,42 @@ jobs:
     name: ${{ matrix.name }}
     needs: data
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
         include:
-          - name: A  v8 (control)
-            id: a_v8
-            args: --universe v8 --features v8 --target resid
-          - name: B  +universe
-            id: b_universe
-            args: --universe v9 --features v8 --target resid
-          - name: B  +universe @v8 names
-            id: b_universe_at_v8
-            args: --universe v9 --features v8 --target resid --eval-universe v8
-          - name: C  +universe +features
-            id: c_features
-            args: --universe v9 --features v9 --target resid
-          - name: D  +universe +rank target
-            id: d_target
-            args: --universe v9 --features v8 --target rank
-          - name: E  v9 (all three)
-            id: e_v9
-            args: --universe v9 --features v9 --target rank
-          - name: E  v9 @v8 names
-            id: e_v9_at_v8
-            args: --universe v9 --features v9 --target rank --eval-universe v8
+          - name: A  hgb (control)
+            id: a_hgb
+            args: --universe v8 --model hgb
+          - name: B  lgbm_rank
+            id: b_lgbm_rank
+            args: --universe v8 --model lgbm_rank
+          - name: C  ridge
+            id: c_ridge
+            args: --universe v8 --model ridge
+          - name: D  mlp
+            id: d_mlp
+            args: --universe v8 --model mlp
+          - name: E  blend
+            id: e_blend
+            args: --universe v8 --model blend
+          - name: F  mlp, v9 data @v8 names
+            id: f_mlp_v9
+            args: --universe v9 --features v9 --model mlp --eval-universe v8
+          - name: G  blend, v9 data @v8 names
+            id: g_blend_v9
+            args: --universe v9 --features v9 --model blend --eval-universe v8
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
-      - run: pip install -r requirements.txt
+      # CPU-only torch first; from PyPI it would pull the multi-GB CUDA build.
+      - run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements.txt -r requirements-experiments.txt
       - uses: actions/download-artifact@v4
         with:
           name: training-db
@@ -94,9 +98,10 @@ jobs:
           python -m ara eval --db-file training.db --holdout-start "$HOLDOUT_START" \
             --folds 4 ${{ matrix.args }} --json-out "results/${{ matrix.id }}.json"
           python - <<'PY'
-          import json, os
+          import json
           p = "results/${{ matrix.id }}.json"
-          r = json.load(open(p)); r["label"] = "${{ matrix.name }}"; r["args"] = "${{ matrix.args }}"
+          r = json.load(open(p)); r["label"] = "${{ matrix.name }}"; r["id"] = "${{ matrix.id }}"
+          r["args"] = "${{ matrix.args }}"
           json.dump(r, open(p, "w"), indent=2)
           PY
       - uses: actions/upload-artifact@v4
@@ -119,21 +124,37 @@ jobs:
       - name: Table
         run: |
           python - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
-          import glob, json
+          import glob, json, math
           rows = [json.load(open(p)) for p in sorted(glob.glob("results/*.json"))]
+          ctrl = next((r for r in rows if r.get("id") == "a_hgb"), None)
+
+          def paired(r):
+              if ctrl is None or r is ctrl or "daily_ic" not in r:
+                  return None, None, None
+              a, b = ctrl["daily_ic"], r["daily_ic"]
+              d = [b[k] - a[k] for k in a if k in b]
+              if len(d) < 3:
+                  return None, None, None
+              m = sum(d) / len(d)
+              sd = math.sqrt(sum((x - m) ** 2 for x in d) / (len(d) - 1))
+              folds = sum(f["mean_ic"] > g["mean_ic"] for f, g in zip(r["folds"], ctrl["folds"]))
+              return m, (m / (sd / math.sqrt(len(d))) if sd else 0.0), folds
+
           print("## Ara.AI experiments: walk-forward, 4 folds, pooled\n")
-          print("| variant | symbols | scored/day | IC | t | hit | L/S bp/d | Sharpe | per-fold IC |")
-          print("|---|---|---|---|---|---|---|---|---|")
+          print("| variant | train names | scored/day | IC | t | Δ IC vs A | paired t | folds > A | L/S bp/d | train s | ship rule |")
+          print("|---|---|---|---|---|---|---|---|---|---|---|")
           for r in sorted(rows, key=lambda r: r["label"]):
               m = r["pooled"]
-              folds = " / ".join(f"{f['mean_ic']:+.4f}" for f in r["folds"])
-              scored = r["n_test_per_day"] if "n_test_per_day" in r else r["median_universe_per_day"]
+              dm, dt, fw = paired(r)
+              ok = "control" if r is ctrl else (
+                  "PASS" if dm is not None and m["ic_t_stat"] > 2 and dt >= 2.0 and fw >= 3 else "fail")
               print(
-                  f"| {r['label']} | {r['n_symbols']} | {scored:.0f} | {m['mean_ic']:+.4f} | "
-                  f"{m['ic_t_stat']:+.2f} | {m['ic_hit_rate']*100:.1f}% | "
-                  f"{m['ls_mean_daily']*1e4:+.1f} | {m['ls_sharpe_annual']:+.2f} | {folds} |"
+                  f"| {r['label']} | {r['n_symbols']} | {r['n_test_per_day']:.0f} | {m['mean_ic']:+.4f} | "
+                  f"{m['ic_t_stat']:+.2f} | {'' if dm is None else f'{dm:+.4f}'} | "
+                  f"{'' if dt is None else f'{dt:+.2f}'} | {'' if fw is None else f'{fw}/4'} | "
+                  f"{m['ls_mean_daily']*1e4:+.1f} | {r['total_train_seconds']:.0f} | {ok} |"
               )
-          print("\nIC = mean daily Spearman rank IC on the cross-sectional residual. "
-                "Rows with different scored names are not directly comparable; "
-                "compare '@v8 names' rows with A.")
+          print("\nIC = mean daily Spearman rank IC on the cross-sectional residual. Paired t is "
+                "computed on (variant - A) daily IC over shared days. Ship rule "
+                "(docs/ARCHITECTURES.md): IC t > 2, paired t >= 2.0, beats A in >= 3 of 4 folds.")
           PY
