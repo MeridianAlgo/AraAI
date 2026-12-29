@@ -35,15 +35,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
       - run: pip install -r requirements.txt
       - name: Fetch daily bars (v9 universe, superset of v8)
         run: python scripts/fetch_and_store_data.py --db-file training.db --asset-type stock --universe v9
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: training-db
           path: training.db
@@ -80,13 +80,13 @@ jobs:
             id: e_v9_at_v8
             args: --universe v9 --features v9 --target rank --eval-universe v8
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
       - run: pip install -r requirements.txt
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: training-db
       - name: Walk-forward
@@ -99,7 +99,7 @@ jobs:
           r = json.load(open(p)); r["label"] = "${{ matrix.name }}"; r["args"] = "${{ matrix.args }}"
           json.dump(r, open(p, "w"), indent=2)
           PY
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: result-${{ matrix.id }}
           path: results/
@@ -111,7 +111,7 @@ jobs:
     if: always() && needs.ablate.result != 'skipped'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: result-*
           path: results
