@@ -2,32 +2,32 @@
 # Core Dependencies for Revolutionary 2026 Model Architecture
 
 # Machine Learning & Core
-torch>=2.0.0
-accelerate>=0.20.0
-numpy>=1.21.0
-pandas>=1.5.0
-scikit-learn>=1.1.0
+torch>=2.14.1
+accelerate>=1.15.0
+numpy>=2.2.6
+pandas>=2.3.3
+scikit-learn>=1.7.2
 
 # Market Data
-yfinance>=0.2.0
-requests>=2.28.0
+yfinance>=1.9.0
+requests>=2.34.2
 
 # Infrastructure & Experiment Tracking
-comet-ml>=3.35.0
-huggingface_hub>=0.19.0
-python-dotenv>=1.0.0
-psutil>=5.9.0
+comet-ml>=3.59.1
+huggingface_hub>=2.8.0
+python-dotenv>=1.2.5
+psutil>=7.2.2
 
 # API Server
-fastapi>=0.100.0
-uvicorn[standard]>=0.23.0
-pydantic>=2.0.0
+fastapi>=0.162.5
+uvicorn[standard]>=0.54.0
+pydantic>=2.14.4
 
 # UI & Console
-rich>=12.0.0
-click>=8.1.0
+rich>=15.0.0
+click>=8.5.1
 
 # Code Quality (Dev)
-ruff>=0.1.0
-black>=23.0.0
-isort>=5.12.0
+ruff>=0.17.8
+black>=26.10.1
+isort>=9.0.2
