@@ -42,9 +42,9 @@ jobs:
     timeout-minutes: 90
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
@@ -122,7 +122,7 @@ jobs:
       - name: Today's ranking
         run: python -m ara predict --db-file training.db --model-path "$ONNX_PATH" --device cpu
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ara-v8-${{ github.run_number }}
           path: |
